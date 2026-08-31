@@ -1,0 +1,464 @@
+---
+import AppShell from "../layouts/AppShell.astro";
+import { getCollection } from "astro:content";
+import { CATEGORY_META, type Category } from "../lib/categories";
+import { withBase } from "../lib/url";
+
+const subsystems = await getCollection("subsystems");
+
+const grouped = (Object.keys(CATEGORY_META) as Category[]).map((category) => ({
+  category,
+  meta: CATEGORY_META[category],
+  items: subsystems
+    .filter((s) => s.data.category === category)
+    .sort((a, b) => a.data.order - b.data.order),
+}));
+
+const core = [
+  {
+    method: "POST",
+    path: "/payments  (authorize)",
+    subsystem: "authorization-flow",
+    subsystemLabel: "Authorization Flow — From Card Tap to Approve or Decline",
+    why: "The real-time write path. It reserves funds and returns a yes/no in under a second — it does not move money. Separating 'the account was checked and a hold was placed' from 'the merchant got paid' is the idea the whole design rests on.",
+  },
+  {
+    method: "POST",
+    path: "/ledger/transactions",
+    subsystem: "ledger-and-double-entry",
+    subsystemLabel: "The Ledger — Double-Entry Accounting for Money Movement",
+    why: "Where every hold, capture, fee, refund, and chargeback is recorded as equal-and-opposite immutable entries that sum to zero. It's what makes every balance provable and every discrepancy a findable bug rather than a mystery.",
+  },
+];
+
+const later = [
+  { label: "Idempotency & retries", path: "Idempotency-Key: <uuid> on POST /payments", subsystem: "payment-state-machine", subsystemLabel: "Idempotency & the Payment State Machine" },
+  { label: "Clearing & settlement", path: "POST /payments/{id}/capture", subsystem: "clearing-and-settlement", subsystemLabel: "Clearing & Settlement — Actually Moving the Money" },
+  { label: "Fraud & risk scoring", path: "POST /risk/score  (inside auth, ~50ms)", subsystem: "fraud-and-risk-scoring", subsystemLabel: "Fraud & Risk Scoring in the Authorization Path" },
+  { label: "Disputes & chargebacks", path: "GET /disputes/{id}", subsystem: "disputes-and-chargebacks", subsystemLabel: "Disputes, Chargebacks & Refunds — Reversing Money Correctly" },
+];
+
+const outOfScope = [
+  "Card issuing, cardholder onboarding / KYC, and the physical card lifecycle — a separate domain from processing a transaction on an existing card.",
+  "The merchant dashboard, reporting UI, and analytics — consumers of this system's data, not part of the processing pipeline.",
+  "PCI-DSS control implementation and cardholder-data-environment network segmentation — assumed handled by tokenization and hosted fields, so raw PAN never reaches the systems in this guide.",
+  "Non-card rails — ACH, wire, real-time payments, BNPL, crypto — this guide is card-network processing only.",
+  "Treasury and FX hedging beyond recording the amount that actually settled.",
+];
+
+const priorities = [
+  {
+    label: "Exactly-once effect on the card — never double-charge, never lose a payment",
+    detail: "Every hop can time out after doing the work but before acknowledging it, so retries are mandatory and must be free — this is why every payment is an idempotency-keyed state machine, not a set of boolean flags.",
+  },
+  {
+    label: "Provable correctness over raw latency on the money path",
+    detail: "The books must always balance and any balance must be reconstructable at any past instant — this is why money movement is an append-only double-entry journal with a debits-equal-credits check at write time, never an UPDATE to a balance column.",
+  },
+  {
+    label: "Authorization stays available when a dependency is degraded",
+    detail: "A cardholder at a terminal needs an answer even if the fraud service or the issuer is down — this is why fraud scoring fails open within a latency budget and the network runs Stand-In Processing when an issuer is unreachable.",
+  },
+];
+---
+
+<AppShell title="Home">
+  <header class="intro">
+    <h1>Credit Card Processing System Design</h1>
+    <p>
+      An interview-scoped walkthrough of how a card payment is authorized,
+      recorded, settled, and — when it goes wrong — reversed. Each
+      subsystem is built up from the naive first-pass answer to the
+      scaled, production-shaped version, the way you'd actually talk
+      through it in a room.
+    </p>
+  </header>
+
+  <section class="scope">
+    <p class="eyebrow">Minute one — before any subsystem</p>
+    <h2>Scoping "Design a Credit Card Processing System"</h2>
+    <p class="lede">
+      "Process a card payment" spans a real-time authorization network, a
+      double-entry ledger, batch clearing and interbank settlement,
+      in-path fraud scoring, and a weeks-long dispute lifecycle — far too
+      much for one session. An interview goes better with two: "I'll start
+      here — authorize a payment by placing a hold and returning a
+      decision in real time, then record every resulting money movement as
+      balanced, immutable ledger entries. That's the write path and the
+      source of truth in miniature. I'll name what's missing and expand
+      into it once this holds up."
+    </p>
+
+    <h3 class="section-label">The core — say this first</h3>
+    <ol class="endpoints">
+      {
+        core.map((ep) => (
+          <li>
+            <div class="endpoint-head">
+              <span class={`method ${ep.method === "GET" ? "get" : "index"}`}>{ep.method}</span>
+              <code class="path">{ep.path}</code>
+            </div>
+            <p class="why">
+              {ep.why}{" "}
+              <a href={withBase(`/subsystems/${ep.subsystem}`)} class="jump">
+                {ep.subsystemLabel} →
+              </a>
+            </p>
+          </li>
+        ))
+      }
+    </ol>
+
+    <h3 class="section-label">Expand on later</h3>
+    <p class="later-intro">
+      Named up front so the interviewer knows you know they exist — detailed
+      only once the core holds up, or if they ask. Idempotency in
+      particular is worth raising within a minute or two, not saved for the
+      end. Each one is a real subsystem in this guide.
+    </p>
+    <ul class="later-list">
+      {
+        later.map((item) => (
+          <li>
+            <span class="later-label">{item.label}</span>
+            <code class="later-path">{item.path}</code>
+            <a href={withBase(`/subsystems/${item.subsystem}`)} class="jump">
+              {item.subsystemLabel} →
+            </a>
+          </li>
+        ))
+      }
+    </ul>
+
+    <div class="scope-secondary">
+      <div class="scope-box">
+        <h3 class="section-label">Explicitly out of scope</h3>
+        <ul>
+          {outOfScope.map((item) => <li>{item}</li>)}
+        </ul>
+      </div>
+      <div class="scope-box">
+        <h3 class="section-label">Non-functional priorities</h3>
+        <ul class="priorities">
+          {
+            priorities.map((p) => (
+              <li>
+                <strong>{p.label}.</strong> {p.detail}
+              </li>
+            ))
+          }
+        </ul>
+      </div>
+    </div>
+
+    <p class="vocalize">
+      <strong>How to open with this out loud:</strong> name the five
+      parties — cardholder, merchant, acquirer, card network, issuer — and
+      say which one you're building (usually the acquirer/processor or the
+      issuer processor). Then name the two core pieces of the pipeline
+      before drawing a box, say why each earns its place, and rattle off
+      the "expand on later" list in one breath — that's what signals
+      you're scoping deliberately, not stalling.
+    </p>
+  </section>
+
+  {
+    grouped.map(({ category, meta, items }) => (
+      <section class="category">
+        <h2 style={`color: ${meta.color}`}>{meta.label}</h2>
+        {items.length > 0 ? (
+          <div class="grid">
+            {items.map((item) => (
+              <a href={withBase(`/subsystems/${item.id}`)} class="card" style={`--accent: ${meta.color}; --accent-glow: ${meta.glow};`}>
+                <span class="card-bar" />
+                <h3>{item.data.title}</h3>
+                <p>{item.data.teaser}</p>
+              </a>
+            ))}
+          </div>
+        ) : (
+          <p class="empty">// not yet documented</p>
+        )}
+      </section>
+    ))
+  }
+</AppShell>
+
+<style>
+  .intro {
+    margin-bottom: var(--space-7);
+    max-width: 640px;
+  }
+
+  .intro h1 {
+    font-size: var(--text-2xl);
+    margin-bottom: var(--space-3);
+  }
+
+  .intro p {
+    color: var(--color-text-muted);
+    font-size: var(--text-base);
+  }
+
+  .scope {
+    margin-bottom: var(--space-8);
+    padding: var(--space-6);
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-card);
+  }
+
+  .eyebrow {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--color-accent-mint);
+    text-shadow: 0 0 8px var(--glow-mint);
+    margin-bottom: var(--space-2);
+  }
+
+  .scope h2 {
+    font-size: var(--text-xl);
+    margin-bottom: var(--space-3);
+  }
+
+  .lede {
+    color: var(--color-text-muted);
+    max-width: 720px;
+    margin-bottom: var(--space-6);
+  }
+
+  .section-label {
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    color: var(--color-text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    margin-bottom: var(--space-3);
+  }
+
+  .endpoints {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    margin-bottom: var(--space-6);
+  }
+
+  .endpoints li {
+    padding: var(--space-3) var(--space-4);
+    background: var(--color-surface-secondary);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+  }
+
+  .endpoint-head {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    margin-bottom: var(--space-2);
+  }
+
+  .method {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    padding: var(--space-1) var(--space-2);
+    border-radius: var(--radius-sm);
+    border: 1px solid currentColor;
+  }
+
+  .method.get {
+    color: var(--color-accent-mint);
+    background: color-mix(in srgb, var(--color-accent-mint) 12%, transparent);
+  }
+
+  .method.index {
+    color: var(--color-accent-pink);
+    background: color-mix(in srgb, var(--color-accent-pink) 12%, transparent);
+  }
+
+  .path {
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    color: var(--color-text);
+  }
+
+  .why {
+    font-size: var(--text-sm);
+    color: var(--color-text-muted);
+  }
+
+  .jump {
+    color: var(--color-accent-mint);
+    white-space: nowrap;
+  }
+
+  .jump:hover {
+    text-decoration: underline;
+  }
+
+  .later-intro {
+    font-size: var(--text-sm);
+    color: var(--color-text-muted);
+    max-width: 640px;
+    margin-bottom: var(--space-3);
+  }
+
+  .later-list {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    margin-bottom: var(--space-6);
+    border-top: 1px solid var(--color-border);
+  }
+
+  .later-list li {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-3);
+    padding: var(--space-2) var(--space-1);
+    border-bottom: 1px solid var(--color-border);
+    font-size: var(--text-sm);
+  }
+
+  .later-label {
+    color: var(--color-text);
+    font-weight: 500;
+    flex: 0 0 auto;
+    min-width: 130px;
+  }
+
+  .later-path {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--color-text-muted);
+    flex: 1;
+  }
+
+  .scope-secondary {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: var(--space-5);
+    margin-bottom: var(--space-6);
+  }
+
+  .scope-box ul {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+
+  .scope-box li {
+    position: relative;
+    padding-left: var(--space-4);
+    font-size: var(--text-sm);
+    color: var(--color-text-muted);
+  }
+
+  .scope-box li::before {
+    content: "›";
+    position: absolute;
+    left: 0;
+    color: var(--color-accent-pink);
+  }
+
+  .priorities li::before {
+    color: var(--color-accent-amber);
+  }
+
+  .scope-box li strong {
+    color: var(--color-text);
+  }
+
+  .vocalize {
+    font-size: var(--text-sm);
+    color: var(--color-text-muted);
+    border-top: 1px solid var(--color-border);
+    padding-top: var(--space-5);
+  }
+
+  .vocalize strong {
+    color: var(--color-text);
+  }
+
+  @media (max-width: 700px) {
+    .scope {
+      padding: var(--space-4);
+    }
+
+    .scope-secondary {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .category {
+    margin-bottom: var(--space-7);
+  }
+
+  .category h2 {
+    font-size: var(--text-sm);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    margin-bottom: var(--space-4);
+  }
+
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: var(--space-4);
+  }
+
+  .card {
+    position: relative;
+    display: block;
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-lg);
+    padding: var(--space-5);
+    box-shadow: var(--shadow-card);
+    transition: transform var(--transition-fast), box-shadow var(--transition-fast), border-color var(--transition-fast);
+    overflow: hidden;
+  }
+
+  .card-bar {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 3px;
+    background: var(--accent);
+  }
+
+  .card:hover {
+    transform: translateY(-2px);
+    border-color: var(--accent);
+    box-shadow: 0 0 16px var(--accent-glow), var(--shadow-card);
+  }
+
+  .card h3 {
+    font-size: var(--text-base);
+    margin-bottom: var(--space-2);
+  }
+
+  .card p {
+    font-family: var(--font-sans);
+    font-size: var(--text-sm);
+    color: var(--color-text-muted);
+  }
+
+  .empty {
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    color: var(--color-text-muted);
+    border: 1px dashed var(--color-border);
+    border-radius: var(--radius-md);
+    padding: var(--space-4);
+  }
+</style>

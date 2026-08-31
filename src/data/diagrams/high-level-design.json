@@ -1,0 +1,25 @@
+{
+  "nodes": [
+    { "id": "merchant", "label": "Merchant / Terminal", "x": 100, "y": 110, "description": "Collects the card (terminal or hosted field) and sends an authorization request; raw PAN never touches its own server." },
+    { "id": "gateway", "label": "Acquirer Gateway", "x": 320, "y": 110, "description": "Terminates merchant connections, normalizes input into network messages, enforces per-merchant limits." },
+    { "id": "authsvc", "label": "Authorization Service", "x": 540, "y": 110, "description": "Stateless; resolves the token, calls risk scoring within a latency budget, forwards to the network, records the hold." },
+    { "id": "network", "label": "Card Network Switch", "x": 760, "y": 110, "description": "Routes by BIN to the correct issuer, enforces scheme rules, runs Stand-In Processing if the issuer is unreachable." },
+    { "id": "issuer", "label": "Issuer Auth Host", "x": 980, "y": 110, "description": "The authoritative approve/decline — checks the account, negative file, and real open-to-buy, places the hold." },
+    { "id": "risk", "label": "Fraud & Risk Scoring", "x": 540, "y": 250, "description": "Synchronous score inside the auth path (~50ms budget, fail-open) returning approve / decline / 3-D Secure step-up." },
+    { "id": "ledger", "label": "Double-Entry Ledger", "x": 320, "y": 250, "description": "Immutable, balanced journal; every hold, capture, fee, refund, and chargeback is recorded as entries that sum to zero." },
+    { "id": "settle", "label": "Clearing & Settlement", "x": 760, "y": 250, "description": "Batches captures into daily presentment files; netted interbank settlement; merchant payout on a T+1/T+2 schedule." },
+    { "id": "disputes", "label": "Disputes & Chargebacks", "x": 980, "y": 250, "description": "Dispute state machine driven by network notifications and deadline timers; refunds, representment, merchant clawback." }
+  ],
+  "edges": [
+    { "from": "merchant", "to": "gateway" },
+    { "from": "gateway", "to": "authsvc" },
+    { "from": "authsvc", "to": "risk" },
+    { "from": "authsvc", "to": "network" },
+    { "from": "network", "to": "issuer" },
+    { "from": "authsvc", "to": "ledger" },
+    { "from": "network", "to": "settle" },
+    { "from": "settle", "to": "ledger" },
+    { "from": "settle", "to": "disputes" },
+    { "from": "disputes", "to": "ledger" }
+  ]
+}

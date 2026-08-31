@@ -1,0 +1,44 @@
+{
+  "basic": {
+    "nodes": [
+      { "id": "event", "label": "Money Event", "x": 110, "y": 115, "description": "A capture, refund, or fee that has to change an account balance." },
+      { "id": "update", "label": "UPDATE balance -= amt", "x": 370, "y": 115, "description": "Mutates the number in place, once per side, inside a transaction." },
+      { "id": "acct", "label": "Account Row (no history)", "x": 640, "y": 115, "description": "One column. A wrong value has no explanation and nothing forces the two sides to sum to zero." }
+    ],
+    "edges": [
+      { "from": "event", "to": "update" },
+      { "from": "update", "to": "acct" }
+    ]
+  },
+  "scaled": {
+    "nodes": [
+      { "id": "event", "label": "Money Event", "x": 95, "y": 115, "description": "Turned into a set of entries against named accounts." },
+      { "id": "txn", "label": "Balanced Txn (Σ = 0)", "x": 305, "y": 115, "description": "Transaction + ≥2 entries, committed together, rejected unless debits equal credits." },
+      { "id": "entries", "label": "Immutable Entries", "x": 520, "y": 60, "description": "Append-only. A correction is a new reversing transaction, never an edit." },
+      { "id": "snap", "label": "Balance Snapshots", "x": 520, "y": 175, "description": "Periodic rollups so a balance read is a bounded scan, not a full-history sum." },
+      { "id": "bal", "label": "Balance = snapshot + Σ since", "x": 760, "y": 175, "description": "Derived from the entries; the entries, not a cached number, are the source of truth." }
+    ],
+    "edges": [
+      { "from": "event", "to": "txn" },
+      { "from": "txn", "to": "entries" },
+      { "from": "entries", "to": "snap" },
+      { "from": "snap", "to": "bal" }
+    ]
+  },
+  "advanced": {
+    "nodes": [
+      { "id": "txn", "label": "Txn spans acct A + B", "x": 120, "y": 115, "description": "Merchant receivable in one shard, network clearing account in another." },
+      { "id": "sh3", "label": "Shard 3: entry pending", "x": 370, "y": 60, "description": "Account A's shard assigns its per-account sequence and writes the entry as pending." },
+      { "id": "sh9", "label": "Shard 9: entry pending", "x": 370, "y": 175, "description": "Account B's shard does the same, independently — no contention between the two." },
+      { "id": "commit", "label": "All acked → posted", "x": 620, "y": 115, "description": "Once every shard durably accepted its entries, the transaction flips to posted." },
+      { "id": "bal", "label": "Counts toward balance", "x": 840, "y": 115, "description": "Reads ignore pending entries; a coordinator finishes or reverses a stuck transaction." }
+    ],
+    "edges": [
+      { "from": "txn", "to": "sh3" },
+      { "from": "txn", "to": "sh9" },
+      { "from": "sh3", "to": "commit" },
+      { "from": "sh9", "to": "commit" },
+      { "from": "commit", "to": "bal" }
+    ]
+  }
+}

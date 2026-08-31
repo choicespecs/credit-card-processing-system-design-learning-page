@@ -1,0 +1,45 @@
+{
+  "basic": {
+    "nodes": [
+      { "id": "terminal", "label": "Card Terminal", "x": 110, "y": 115, "description": "Cardholder taps; the terminal builds an authorization request for the amount." },
+      { "id": "auth", "label": "Auth Service", "x": 360, "y": 115, "description": "One synchronous handler: SELECT balance FOR UPDATE, compare, subtract, return approved." },
+      { "id": "balance", "label": "Account Balance Row", "x": 620, "y": 115, "description": "A single mutable number. Updated in place, so there is no history and every busy card serializes on one lock." }
+    ],
+    "edges": [
+      { "from": "terminal", "to": "auth" },
+      { "from": "auth", "to": "balance" }
+    ]
+  },
+  "scaled": {
+    "nodes": [
+      { "id": "terminal", "label": "Card Terminal", "x": 100, "y": 120, "description": "Sends a token (network token or PSP token), amount, and merchant id — never the raw PAN." },
+      { "id": "gateway", "label": "Acquirer Gateway", "x": 320, "y": 120, "description": "Normalizes the request, enforces per-merchant limits, forwards to the network." },
+      { "id": "network", "label": "Network Switch", "x": 540, "y": 120, "description": "Routes by BIN to the issuer, enforces scheme rules, applies a hard 2–5s timeout." },
+      { "id": "issuer", "label": "Issuer Auth Host", "x": 760, "y": 120, "description": "Stateless auth node: resolve token, risk-score within budget, check amount against open-to-buy." },
+      { "id": "holds", "label": "Open-to-Buy − Σ Holds", "x": 760, "y": 240, "description": "Available credit = line − posted − outstanding holds. On approval, append a hold row with an expiry." }
+    ],
+    "edges": [
+      { "from": "terminal", "to": "gateway" },
+      { "from": "gateway", "to": "network" },
+      { "from": "network", "to": "issuer" },
+      { "from": "issuer", "to": "holds" }
+    ]
+  },
+  "advanced": {
+    "nodes": [
+      { "id": "terminal", "label": "Card Terminal", "x": 110, "y": 120, "description": "Wants an answer in under a second; the network will time the issuer out in 2–5s." },
+      { "id": "network", "label": "Network Switch", "x": 340, "y": 120, "description": "Tries the issuer host first; on timeout, falls back to Stand-In Processing." },
+      { "id": "issuer", "label": "Issuer Host (down)", "x": 570, "y": 60, "description": "Unreachable or too slow — the request cannot wait for it." },
+      { "id": "stip", "label": "Stand-In Processing", "x": 570, "y": 190, "description": "Network approves/declines on the issuer's behalf using pre-registered rules: cap, negative file, velocity." },
+      { "id": "advice", "label": "Advice Message Queue", "x": 810, "y": 190, "description": "Each STIP decision is queued as an advice message describing what was decided." },
+      { "id": "recon", "label": "Issuer Reconciles", "x": 810, "y": 60, "description": "On recovery the issuer applies the advice messages to its authoritative ledger." }
+    ],
+    "edges": [
+      { "from": "terminal", "to": "network" },
+      { "from": "network", "to": "issuer" },
+      { "from": "network", "to": "stip" },
+      { "from": "stip", "to": "advice" },
+      { "from": "advice", "to": "recon" }
+    ]
+  }
+}

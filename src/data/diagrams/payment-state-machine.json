@@ -1,0 +1,47 @@
+{
+  "basic": {
+    "nodes": [
+      { "id": "retrya", "label": "Retry A", "x": 110, "y": 60, "description": "Client's first attempt timed out, so it sends the request again." },
+      { "id": "retryb", "label": "Retry B", "x": 110, "y": 175, "description": "A concurrent retry of the same logical charge." },
+      { "id": "flag", "label": "charged = false", "x": 370, "y": 115, "description": "Both retries SELECT the flag, both read false — the check and the set are not atomic." },
+      { "id": "double", "label": "Double Charge", "x": 620, "y": 115, "description": "Both proceed to charge the card. The classic lost-update race on money." }
+    ],
+    "edges": [
+      { "from": "retrya", "to": "flag" },
+      { "from": "retryb", "to": "flag" },
+      { "from": "flag", "to": "double" }
+    ]
+  },
+  "scaled": {
+    "nodes": [
+      { "id": "client", "label": "Client (key K)", "x": 95, "y": 115, "description": "Generates one idempotency key per logical charge and sends it on every retry." },
+      { "id": "idem", "label": "Idempotency Store", "x": 305, "y": 115, "description": "Atomic INSERT of key K with state=in_progress. Unique-violation on a retry means 'already seen'." },
+      { "id": "worker", "label": "Payment Worker", "x": 515, "y": 60, "description": "Won the insert; drives the payment through the state machine, each transition a compare-and-set." },
+      { "id": "sm", "label": "State Machine (CAS)", "x": 515, "y": 175, "description": "created → authorized → captured → refunded. A duplicated internal event affects zero rows and no-ops." },
+      { "id": "resp", "label": "Stored Response", "x": 740, "y": 115, "description": "Written into the idempotency row in the same commit; any retry replays it verbatim." }
+    ],
+    "edges": [
+      { "from": "client", "to": "idem" },
+      { "from": "idem", "to": "worker" },
+      { "from": "worker", "to": "sm" },
+      { "from": "worker", "to": "resp" },
+      { "from": "idem", "to": "resp" }
+    ]
+  },
+  "advanced": {
+    "nodes": [
+      { "id": "txn", "label": "State Transition + Outbox", "x": 120, "y": 70, "description": "The state change and an 'event to emit' row commit in the same local transaction." },
+      { "id": "relay", "label": "Outbox Relay", "x": 370, "y": 70, "description": "Publishes outbox rows to the network / queue / webhooks at least once, then marks them sent." },
+      { "id": "consumers", "label": "Consumers Dedupe on ID", "x": 630, "y": 70, "description": "Every consumer dedupes on the event id, so at-least-once delivery becomes exactly-once effect." },
+      { "id": "timeout", "label": "Lost Ack on Auth", "x": 120, "y": 195, "description": "Authorization sent, no response — a hold may or may not have been placed." },
+      { "id": "reversal", "label": "Send Reversal(trace_id)", "x": 370, "y": 195, "description": "Reversal referencing the original trace id; idempotent by that id." },
+      { "id": "issuer", "label": "Release Hold or No-op", "x": 630, "y": 195, "description": "Issuer releases the hold if it exists, does nothing if it does not." }
+    ],
+    "edges": [
+      { "from": "txn", "to": "relay" },
+      { "from": "relay", "to": "consumers" },
+      { "from": "timeout", "to": "reversal" },
+      { "from": "reversal", "to": "issuer" }
+    ]
+  }
+}

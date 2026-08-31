@@ -1,0 +1,427 @@
+---
+import AppShell from "../layouts/AppShell.astro";
+import { withBase } from "../lib/url";
+
+const groups = [
+  {
+    category: "Scoping the Problem",
+    items: [
+      {
+        q: "How do you scope this in the first five minutes?",
+        a: `Name the five parties first — cardholder, merchant, acquirer,
+        card network, issuer — and say which one you're building, usually
+        the acquirer/processor. Then name the two-piece core before drawing
+        a box: authorize a payment by placing a hold and returning a
+        decision in real time, and record every resulting money movement
+        as balanced, immutable double-entry ledger entries. Say why each
+        earns its place — authorization is the sub-second write path and
+        deliberately moves a promise, not money; the ledger is the
+        provable source of truth. Then rattle off what you're deferring —
+        idempotency and retries, clearing and settlement, in-path fraud
+        scoring, the dispute lifecycle — and name a few things explicitly
+        out of scope, like card issuing, the merchant dashboard, and
+        non-card rails. Doing this unprompted is what separates "scoping
+        deliberately" from "I don't know where to start."`,
+      },
+      {
+        q: "What's the difference between authorization, clearing, and settlement — and why does it matter?",
+        a: `Authorization is the real-time check: the issuer confirms the
+        account is valid and has available credit, then reserves
+        (holds) the amount and returns an approval code. No money moves.
+        Clearing is the later exchange of transaction records — the
+        merchant presents the final amount, the network matches it to the
+        authorization and computes interchange and scheme fees. Settlement
+        is banks actually moving the netted funds between themselves, in
+        central-bank money, usually once per cycle after multilateral
+        netting. Funding the merchant is a fourth thing on the processor's
+        own schedule. The reason it matters: treating it as one atomic
+        transfer misses that the money is reserved hours to days before it
+        moves, that the processor often pays the merchant before it's been
+        paid, and that fees are computed in clearing, not at auth.`,
+      },
+      {
+        q: "How do you estimate scale — transaction rate, latency budget, storage?",
+        a: `Talk through the arithmetic. "A large processor does tens of
+        billions of transactions a year, so peak authorization rate is a
+        few thousand per second — spread across millions of independent
+        cards and millions of merchants, so per-account contention and
+        total throughput are separate problems. Each authorization needs a
+        synchronous decision well under a second end to end; the network
+        times an issuer out around 2–5 seconds, and fraud scoring inside
+        that has maybe 50 milliseconds. The ledger appends several immutable
+        entries per transaction and never deletes, so it's tens of
+        billions of rows a year that must be partitioned, snapshotted, and
+        archived. Clearing and settlement are batch, sized by daily file
+        volume, not requests per second." The specific numbers matter less
+        than showing auth latency, per-account concurrency, ledger growth,
+        and batch windows are four different constraints.`,
+      },
+    ],
+  },
+  {
+    category: "Design Deep-Dives",
+    items: [
+      {
+        q: "A charge request times out and the client retries — how do you guarantee the card is charged exactly once?",
+        a: `Say the definition out loud: there is no exactly-once delivery;
+        what you build is at-least-once delivery plus idempotent
+        processing, and that combination is exactly-once effect. The
+        caller generates one idempotency key per logical charge and sends
+        it on every retry. The server does an atomic insert of that key
+        with state 'in progress' — the unique constraint is both the dedup
+        and the lock; a concurrent retry that loses the insert reads the
+        existing row and either replays the stored response or gets a 409.
+        The payment itself is a state machine where every transition is a
+        compare-and-set, so a duplicated internal event (a redelivered
+        queue message, a resent network advice) affects zero rows and is a
+        safe no-op. Same key with a different body is a hard error, never a
+        silent replay.`,
+        link: { href: "/subsystems/payment-state-machine", label: "Idempotency & the Payment State Machine" },
+      },
+      {
+        q: "Why a double-entry ledger instead of a balance column?",
+        a: `Because a regulated financial system has to be able to answer
+        "why is this balance what it is," and a mutable number can't. In
+        double-entry, every money movement is two or more entries against
+        named accounts that sum to zero, committed atomically, and the
+        entries are immutable — a correction is a new reversing
+        transaction, not an edit. A balance is the sum of an account's
+        entries, checkpointed by periodic snapshots so reads stay cheap.
+        That structure makes "the books don't balance" a write-time error
+        instead of a quarterly surprise, and makes any historical balance
+        reproducible exactly. Reaching for UPDATE balance = balance - amount
+        is the answer that signals you haven't built one of these.`,
+        link: { href: "/subsystems/ledger-and-double-entry", label: "The Ledger — Double-Entry Accounting for Money Movement" },
+      },
+      {
+        q: "What happens when the issuer is unreachable at authorization time?",
+        a: `This is the failure mode to raise unprompted. The issuer host
+        is a hard dependency with a hard latency ceiling, and the terminal
+        still needs an answer. The card network (or the issuer's own
+        processor) performs Stand-In Processing: it approves or declines on
+        the issuer's behalf using a rule set the issuer pre-registered —
+        approve under some amount for cards not on the negative file,
+        decline flagged BINs, apply simple velocity limits — and sends the
+        issuer an advice message describing what it decided, which the
+        issuer reconciles into its ledger on recovery. The symmetric design
+        for an issuer processor is a hot local decision cache (recent
+        balances, the negative file, velocity counters) near the network's
+        switch. The point: one issuer outage degrades to conservative
+        automated decisions, not every card declining everywhere.`,
+        link: { href: "/subsystems/authorization-flow", label: "Authorization Flow — From Card Tap to Approve or Decline" },
+      },
+      {
+        q: "How does fraud scoring fit into a sub-second authorization without becoming a availability risk?",
+        a: `Two constraints define it: it runs inside the auth path so it
+        has a latency budget of tens of milliseconds, and it must fail
+        open, because a fraud-service outage cannot become an
+        approvals outage. Within the budget, an online feature store serves
+        precomputed per-card/merchant/device features by key in about a
+        millisecond, a compact model scores probability of fraud in a few
+        milliseconds, and a policy layer combines the score with hard rules
+        into approve, decline, or a 3-D Secure step-up. If the model or
+        store misses the deadline, the caller proceeds on rules alone and
+        logs a degraded decision. Heavier models run asynchronously after
+        auth and can still hold the capture, since the money hasn't moved
+        yet.`,
+        link: { href: "/subsystems/fraud-and-risk-scoring", label: "Fraud & Risk Scoring in the Authorization Path" },
+      },
+      {
+        q: "How does the merchant get paid, and who carries the risk in between?",
+        a: `Captures accumulate into a daily clearing batch that's presented
+        to the network; the network returns per-transaction interchange
+        and scheme fees plus a single netted settlement position per bank
+        per currency. Interbank settlement moves only those net amounts.
+        Merchant funding is separate and on the processor's schedule — T+1,
+        T+2, weekly — computed as gross minus processing fees minus refunds
+        minus chargebacks minus a rolling reserve. Because the merchant is
+        usually funded before all risk resolves (chargebacks land weeks
+        later), the processor carries credit risk and covers it with
+        reserves sized from the merchant's chargeback ratio, underwriting
+        limits, and ultimately a bad-debt account when a loss exceeds what
+        the merchant's balance and reserve can cover.`,
+        link: { href: "/subsystems/clearing-and-settlement", label: "Clearing & Settlement — Actually Moving the Money" },
+      },
+    ],
+  },
+  {
+    category: "Failure & Consistency",
+    items: [
+      {
+        q: "You send an authorization to the network and never get a response — what do you do?",
+        a: `You don't know whether a hold was placed, and the only safe
+        assumption is that it might have been. You send an authorization
+        reversal referencing the original trace id; the issuer releases the
+        hold if it exists and no-ops if it doesn't, and the reversal is
+        itself idempotent by that trace id. The same pattern covers a
+        timed-out capture (send it again — the network dedupes on the
+        retrieval reference number) and a timed-out refund. The principle
+        is that every leg you can't take back atomically has either an
+        idempotent retry keyed by a shared id or an explicit reversal, so
+        "I don't know if it worked" always has an automatic safe
+        resolution.`,
+        link: { href: "/subsystems/payment-state-machine", label: "Idempotency & the Payment State Machine" },
+      },
+      {
+        q: "The ledger write and the card network call can't be in one transaction — how do you keep them consistent?",
+        a: `Transactional outbox. The state transition and an outbox row
+        describing the event to emit commit in the same local transaction.
+        A separate relay publishes outbox rows to the network, the queue,
+        and webhooks at least once, marking them sent; every consumer
+        dedupes on the event id. That gives you no lost events and no
+        phantom events without a distributed transaction. End to end it's
+        eventually exactly-once, not instantly — a webhook can land seconds
+        late — so callers must not read "no webhook yet" as "it failed."`,
+        link: { href: "/subsystems/payment-state-machine", label: "Idempotency & the Payment State Machine" },
+      },
+      {
+        q: "How do you know, at the end of a settlement cycle, that everything actually adds up?",
+        a: `Three-way reconciliation, every cycle, and it has to come out
+        flat: the internal ledger (what we think happened), the network's
+        settlement and report files (what the scheme says happened, line by
+        line), and the bank statement (what money actually arrived). The
+        engine matches every network record to a capture by trace id and
+        amount, every settlement total to the sum of its ledger entries,
+        and every expected net to a real credit. Anything unmatched becomes
+        a typed exception — unmatched network record, missing presentment,
+        amount mismatch, duplicate presentment — routed to an ops queue
+        with SLAs, with the chronic categories auto-resolved. It detects a
+        loss fast; it doesn't prevent one, so it complements write-path
+        correctness rather than replacing it.`,
+        link: { href: "/subsystems/clearing-and-settlement", label: "Clearing & Settlement — Actually Moving the Money" },
+      },
+      {
+        q: "A hot card or a business account gets many concurrent authorizations — what stops them serializing on one lock?",
+        a: `Don't take a table-wide lock on the account row. Make the
+        available-credit check a conditional append — insert the hold only
+        if the current sum of open holds plus this amount stays within
+        open-to-buy — or route all authorizations for one account through a
+        single per-account partition or queue so they serialize against
+        each other and nothing else. In the ledger, give each entry a
+        sequence that's monotonic within its account rather than globally,
+        so postings to different accounts never contend, and split the
+        genuinely hot accounts (the network clearing account, the fee
+        income account) into hashed sub-accounts whose balances sum. The
+        contention then scales down with the shard count instead of being
+        capped by the busiest row.`,
+        link: { href: "/subsystems/ledger-and-double-entry", label: "The Ledger — Double-Entry Accounting for Money Movement" },
+      },
+      {
+        q: "A chargeback arrives weeks after the money settled and the merchant was paid — walk through what happens.",
+        a: `The dispute is a persisted state machine driven by network
+        notifications and expiring deadline timers. When the chargeback
+        posts, the processor immediately debits the merchant — from the
+        next payout or the rolling reserve — and the network reverses the
+        settled funds toward the issuer; funds_state becomes 'withheld',
+        and the movement is a double-entry ledger transaction like any
+        other. The merchant can contest by submitting evidence before the
+        network's deadline (representment); if they decline or the timer
+        fires first, the case goes to lost. A win restores the funds with
+        another reversing transaction. Deadlines are enforced by timers,
+        not humans, because a missed evidence window is an automatic loss.`,
+        link: { href: "/subsystems/disputes-and-chargebacks", label: "Disputes, Chargebacks & Refunds — Reversing Money Correctly" },
+      },
+    ],
+  },
+  {
+    category: "Operating the System",
+    items: [
+      {
+        q: "What would you monitor, and what would page someone?",
+        a: `Split it by subsystem. Authorization health: approval rate and
+        decline-reason mix (a sudden drop in approvals or spike in a single
+        decline code is an incident), end-to-end auth latency percentiles,
+        issuer timeout rate and Stand-In Processing volume. Fraud health:
+        score distribution drift, feature-store staleness, fail-open rate.
+        Ledger health: any failed debits-equal-credits assertion (page
+        immediately — that's a correctness bug), snapshot job lag.
+        Settlement health: reconciliation exception count and aging by
+        type, batch submission success, funding-file failures. Business
+        risk: per-merchant chargeback ratio approaching network thresholds.
+        A rising STIP rate or a growing reconciliation backlog are leading
+        indicators that something is degrading before customers notice.`,
+      },
+      {
+        q: "How do you protect one abusive or compromised merchant from creating losses across the system?",
+        a: `Underwrite and limit at onboarding, then watch continuously.
+        Per-merchant velocity and amount limits at the gateway cap the blast
+        radius of a compromised terminal or a card-testing attack. A rolling
+        reserve — hold a percentage of volume for a number of days — sized
+        from the merchant's chargeback ratio means losses are pre-funded by
+        the merchant's own flow. The chargeback ratio is monitored against
+        the network's monitoring-program thresholds, and crossing them can
+        auto-tighten reserves, throttle, or offboard before fines hit.
+        Anything the merchant's balance and reserve can't cover is booked to
+        a bad-debt account — a real cost the pricing model has to carry.`,
+        link: { href: "/subsystems/disputes-and-chargebacks", label: "Disputes, Chargebacks & Refunds — Reversing Money Correctly" },
+      },
+      {
+        q: "Where does PCI scope actually land, and how do you keep it small?",
+        a: `The goal is that raw PAN never touches systems you'd rather not
+        audit. The merchant integrates a hosted field or SDK that sends card
+        details straight to the processor (or a network tokenization
+        service), getting back a token; the merchant server, and most of
+        your services, only ever see that token. Network tokens (Visa VTS,
+        Mastercard MDES) go further — the stored credential is a
+        merchant/device-scoped, revocable token, so a breach leaks
+        something bounded instead of a live card number. The cardholder data
+        environment is then a small, tightly controlled vault service, and
+        the ledger, fraud, settlement, and dispute systems key off a stable
+        card fingerprint (a hash), not the PAN.`,
+        link: { href: "/subsystems/authorization-flow", label: "Authorization Flow — From Card Tap to Approve or Decline" },
+      },
+      {
+        q: "If you had another week, what would you build next?",
+        a: `Answer with the design's current weakest assumption, not a
+        random feature. Strong candidates already flagged in this guide:
+        multi-currency settlement with proper FX gain/loss reconciliation;
+        finer-grained reserve modelling per merchant risk segment instead of
+        a flat percentage; automated representment evidence for more reason
+        codes; a graph-based fraud layer linking cards, devices, and
+        merchants that share attributes; or hardening the deadline-timer
+        infrastructure the dispute system depends on, since a dropped timer
+        is a guaranteed lost case. It shows you know your design's edges
+        rather than treating it as finished.`,
+      },
+    ],
+  },
+];
+---
+
+<AppShell title="Interview Prep" description="Common credit card processing system design interview questions and how to answer them out loud.">
+  <header class="intro">
+    <p class="eyebrow">Interview Prep</p>
+    <h1>Questions That Actually Come Up</h1>
+    <p>
+      Not a quiz — a rehearsal script. Each answer is written the way you'd
+      actually say it out loud in a room, not as a textbook definition.
+      Click a question to expand it.
+    </p>
+  </header>
+
+  {
+    groups.map((group) => (
+      <section class="group">
+        <h2>{group.category}</h2>
+        <div class="items">
+          {group.items.map((item) => (
+            <details class="item">
+              <summary>{item.q}</summary>
+              <div class="answer">
+                <p>{item.a}</p>
+                {item.link && (
+                  <a href={withBase(item.link.href)} class="jump">
+                    {item.link.label} →
+                  </a>
+                )}
+              </div>
+            </details>
+          ))}
+        </div>
+      </section>
+    ))
+  }
+</AppShell>
+
+<style>
+  .intro {
+    margin-bottom: var(--space-7);
+    max-width: 680px;
+  }
+
+  .eyebrow {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--color-accent-mint);
+    text-shadow: 0 0 8px var(--glow-mint);
+    margin-bottom: var(--space-2);
+  }
+
+  .intro h1 {
+    font-size: var(--text-2xl);
+    margin-bottom: var(--space-3);
+  }
+
+  .intro p:not(.eyebrow) {
+    color: var(--color-text-muted);
+  }
+
+  .group {
+    margin-bottom: var(--space-7);
+  }
+
+  .group h2 {
+    font-size: var(--text-sm);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--color-text-muted);
+    margin-bottom: var(--space-4);
+  }
+
+  .items {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+
+  .item {
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    overflow: hidden;
+  }
+
+  .item[open] {
+    border-color: var(--color-accent-mint);
+    box-shadow: 0 0 12px var(--glow-mint);
+  }
+
+  .item summary {
+    cursor: pointer;
+    list-style: none;
+    padding: var(--space-4);
+    font-weight: 500;
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+  }
+
+  .item summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .item summary::before {
+    content: "▸";
+    color: var(--color-accent-mint);
+    flex-shrink: 0;
+    transition: transform 150ms ease;
+  }
+
+  .item[open] summary::before {
+    transform: rotate(90deg);
+  }
+
+  .answer {
+    padding: 0 var(--space-4) var(--space-4) calc(var(--space-4) + var(--space-4) + 4px);
+  }
+
+  .answer p {
+    color: var(--color-text-muted);
+    font-size: var(--text-sm);
+    margin-bottom: var(--space-3);
+  }
+
+  .jump {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--color-accent-mint);
+    white-space: nowrap;
+  }
+
+  .jump:hover {
+    text-decoration: underline;
+  }
+</style>

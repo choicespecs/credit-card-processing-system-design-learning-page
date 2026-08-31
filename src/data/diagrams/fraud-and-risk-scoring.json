@@ -1,0 +1,46 @@
+{
+  "basic": {
+    "nodes": [
+      { "id": "auth", "label": "Auth Request", "x": 110, "y": 115, "description": "Card, merchant, amount, entry mode — evaluated during authorization." },
+      { "id": "rules", "label": "Rules Table (in order)", "x": 370, "y": 115, "description": "Amount ceilings, country mismatch, BIN/card blocklist, simple per-hour velocity." },
+      { "id": "decision", "label": "First Decline Wins / else Approve", "x": 660, "y": 115, "description": "Explainable and instantly editable, but thresholds are guessable and 50 weak signals can't be combined." }
+    ],
+    "edges": [
+      { "from": "auth", "to": "rules" },
+      { "from": "rules", "to": "decision" }
+    ]
+  },
+  "scaled": {
+    "nodes": [
+      { "id": "auth", "label": "Auth Request", "x": 95, "y": 115, "description": "Scored synchronously inside the auth path, under a ~50ms budget." },
+      { "id": "features", "label": "Online Feature Store (~1ms)", "x": 305, "y": 60, "description": "Sliding-window counts, ratios, first-seen per card/merchant/device/IP; same definitions offline for training." },
+      { "id": "rules", "label": "Hard Rules", "x": 305, "y": 175, "description": "Sanctioned BINs, compromised ranges, live-attack response — deterministic constraints." },
+      { "id": "model", "label": "Model P(fraud)", "x": 515, "y": 115, "description": "Gradient-boosted tree / compact DNN over request + fetched features; runs in a few ms, version recorded." },
+      { "id": "policy", "label": "Policy → approve / decline / step-up", "x": 755, "y": 115, "description": "Score bands + rules + context. Ambiguous middle → 3-D Secure step-up. Budget blown → rules-only, logged." }
+    ],
+    "edges": [
+      { "from": "auth", "to": "features" },
+      { "from": "auth", "to": "rules" },
+      { "from": "features", "to": "model" },
+      { "from": "rules", "to": "policy" },
+      { "from": "model", "to": "policy" }
+    ]
+  },
+  "advanced": {
+    "nodes": [
+      { "id": "fast", "label": "Fast Score → Decision", "x": 120, "y": 70, "description": "The synchronous approximation that already returned during auth." },
+      { "id": "deep", "label": "Async Deep Rescoring", "x": 375, "y": 70, "description": "Sequence + graph models off the critical path, right after authorization." },
+      { "id": "hold", "label": "Hold Capture / Review", "x": 630, "y": 70, "description": "A now-high score holds the capture (money not yet moved), steps up the next txn, or opens a review." },
+      { "id": "disputes", "label": "Disputes + Clean Txns", "x": 120, "y": 190, "description": "Chargebacks arrive as fraud/non-fraud labels weeks later; clean transactions are labels too." },
+      { "id": "labels", "label": "Labels ⋈ Feature Snapshot", "x": 375, "y": 190, "description": "Joined to the exact inputs stored at decision time, so training sees what production saw." },
+      { "id": "retrain", "label": "Retrain → Shadow → Rollout", "x": 630, "y": 190, "description": "Scheduled retrain, shadow-score live traffic, promote behind a flag with instant rollback." }
+    ],
+    "edges": [
+      { "from": "fast", "to": "deep" },
+      { "from": "deep", "to": "hold" },
+      { "from": "disputes", "to": "labels" },
+      { "from": "labels", "to": "retrain" },
+      { "from": "retrain", "to": "fast" }
+    ]
+  }
+}

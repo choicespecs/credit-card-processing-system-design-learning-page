@@ -1,0 +1,45 @@
+{
+  "basic": {
+    "nodes": [
+      { "id": "refund", "label": "Refund", "x": 110, "y": 60, "description": "Merchant returns money voluntarily." },
+      { "id": "flag", "label": "status = 'refunded'", "x": 370, "y": 60, "description": "One flag — can't represent a partial refund, a refund after a dispute, or a mid-representment case." },
+      { "id": "cb", "label": "Chargeback → Ops Inbox", "x": 110, "y": 180, "description": "Network notification arrives as an email / portal entry." },
+      { "id": "human", "label": "Human Logs Into Portal", "x": 380, "y": 180, "description": "Manual reaction. Misses network deadlines, and a missed evidence window is an automatic loss." }
+    ],
+    "edges": [
+      { "from": "refund", "to": "flag" },
+      { "from": "cb", "to": "human" }
+    ]
+  },
+  "scaled": {
+    "nodes": [
+      { "id": "notif", "label": "Network Notification", "x": 95, "y": 60, "description": "Case opened / escalated / decided, ingested from the network's dispute API or files." },
+      { "id": "timer", "label": "Deadline Timer", "x": 95, "y": 175, "description": "Durable timer per response window; on fire, the system submits evidence or concedes automatically." },
+      { "id": "sm", "label": "Dispute State Machine (CAS)", "x": 330, "y": 115, "description": "inquiry → chargeback → representment → arbitration → won/lost. Duplicate notifications no-op." },
+      { "id": "ledger", "label": "Ledger Txn per Stage", "x": 565, "y": 60, "description": "Each stage books a double-entry transaction; funds_state always reflects where the money sits." },
+      { "id": "withhold", "label": "Withhold from Payout / Reserve", "x": 565, "y": 175, "description": "On chargeback the merchant is debited — from the next payout or the rolling reserve — since they were already funded." }
+    ],
+    "edges": [
+      { "from": "notif", "to": "sm" },
+      { "from": "timer", "to": "sm" },
+      { "from": "sm", "to": "ledger" },
+      { "from": "sm", "to": "withhold" }
+    ]
+  },
+  "advanced": {
+    "nodes": [
+      { "id": "attrs", "label": "Auth-time Attrs (3DS, EMV, AVS)", "x": 130, "y": 70, "description": "Stored at authorization so liability can be computed later." },
+      { "id": "liability", "label": "Per-Dispute Liability", "x": 390, "y": 70, "description": "3-D Secure shifts fraud liability to the issuer; EMV shifts counterfeit liability. Decides whether to contest." },
+      { "id": "evidence", "label": "Auto-Assemble Evidence → Submit", "x": 655, "y": 70, "description": "For common reason codes, build the representment packet from held data and submit with no human." },
+      { "id": "ratio", "label": "Merchant Chargeback Ratio", "x": 130, "y": 190, "description": "Disputes ÷ transactions, watched continuously against network thresholds (~0.9–1%)." },
+      { "id": "reserve", "label": "Size Reserve / Throttle / Offboard", "x": 390, "y": 190, "description": "Rolling reserve and limits sized from the ratio, before network fines hit." },
+      { "id": "baddebt", "label": "Uncovered Loss → Bad Debt", "x": 655, "y": 190, "description": "If merchant balance + reserve can't cover a loss, it's booked to a processor bad-debt account." }
+    ],
+    "edges": [
+      { "from": "attrs", "to": "liability" },
+      { "from": "liability", "to": "evidence" },
+      { "from": "ratio", "to": "reserve" },
+      { "from": "reserve", "to": "baddebt" }
+    ]
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "basic": {
+    "nodes": [
+      { "id": "capture", "label": "Capture", "x": 110, "y": 115, "description": "Merchant finalizes the amount to collect on a previously authorized payment." },
+      { "id": "payout", "label": "Instant Payout (amt − flat fee)", "x": 380, "y": 115, "description": "Money sent to the merchant immediately, using a fixed fee estimate." },
+      { "id": "short", "label": "Network Rejects Later → Short", "x": 660, "y": 115, "description": "If clearing rejects it, or real interchange is higher, the processor is out of pocket and must claw back." }
+    ],
+    "edges": [
+      { "from": "capture", "to": "payout" },
+      { "from": "payout", "to": "short" }
+    ]
+  },
+  "scaled": {
+    "nodes": [
+      { "id": "captures", "label": "Captures", "x": 95, "y": 115, "description": "Accumulate into an open batch per business date, network, and currency." },
+      { "id": "batch", "label": "Daily Clearing Batch", "x": 300, "y": 115, "description": "At batch close, formatted into the network's presentment file and submitted." },
+      { "id": "network", "label": "Network Presentment", "x": 505, "y": 60, "description": "Matches each record to its authorization by trace id, computes interchange + scheme fees per transaction." },
+      { "id": "settle", "label": "Netted Settlement", "x": 505, "y": 175, "description": "Multilateral netting → one transfer per bank per currency per cycle, in central-bank money." },
+      { "id": "payout", "label": "Merchant Payout T+1 (− fees)", "x": 755, "y": 175, "description": "gross − fees − refunds − chargebacks − reserve, on the merchant's schedule, not the settlement clock." }
+    ],
+    "edges": [
+      { "from": "captures", "to": "batch" },
+      { "from": "batch", "to": "network" },
+      { "from": "network", "to": "settle" },
+      { "from": "settle", "to": "payout" }
+    ]
+  },
+  "advanced": {
+    "nodes": [
+      { "id": "ledger", "label": "Internal Ledger", "x": 120, "y": 65, "description": "What we think happened — the double-entry journal totals for the cycle." },
+      { "id": "reports", "label": "Network Reports", "x": 370, "y": 65, "description": "What the scheme says happened, line by line, with per-transaction fees." },
+      { "id": "bank", "label": "Bank Statement Credits", "x": 620, "y": 65, "description": "What money actually arrived in the settlement account." },
+      { "id": "recon", "label": "Reconciliation Engine (3-way)", "x": 370, "y": 180, "description": "Matches every record by trace id / amount / date across all three sources every cycle." },
+      { "id": "exc", "label": "Typed Exception → Ops SLA", "x": 630, "y": 180, "description": "unmatched_network_record, missing_presentment, amount_mismatch — routed to a queue, some auto-resolved." }
+    ],
+    "edges": [
+      { "from": "ledger", "to": "recon" },
+      { "from": "reports", "to": "recon" },
+      { "from": "bank", "to": "recon" },
+      { "from": "recon", "to": "exc" }
+    ]
+  }
+}
